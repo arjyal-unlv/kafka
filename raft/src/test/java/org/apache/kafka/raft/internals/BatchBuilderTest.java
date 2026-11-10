@@ -21,6 +21,7 @@ import org.apache.kafka.common.record.MemoryRecords;
 import org.apache.kafka.common.record.MutableRecordBatch;
 import org.apache.kafka.common.utils.MockTime;
 import org.apache.kafka.common.utils.Utils;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -39,6 +40,99 @@ import org.apache.kafka.common.protocol.ObjectSerializationCache;
 class BatchBuilderTest {
     private StringSerde serde = new StringSerde();
     private MockTime time = new MockTime();
+
+    @ParameterizedTest
+    @EnumSource(CompressionType.class)
+    void testBytesNeededThrowsOnIntegerOverflowWhenBatchIsOpen(CompressionType compressionType) {
+        StringSerde largeRecordSerde = new StringSerde() {
+            @Override
+            public int recordSize(
+                String data,
+                ObjectSerializationCache serializationCache
+            ) {
+                return Integer.MAX_VALUE - 20;
+            }
+        };
+
+        ByteBuffer buffer = ByteBuffer.allocate(1024);
+
+        BatchBuilder<String> builder = new BatchBuilder<>(
+            buffer,
+            largeRecordSerde,
+            compressionType,
+            0L,
+            time.milliseconds(),
+            false,
+            1,
+            buffer.limit()
+        );
+
+        // Fill the buffer to make it full
+        builder.appendRecord("a", null);
+        builder.appendRecord("ap", null);
+        builder.appendRecord("app", null);
+        builder.appendRecord("appl", null);
+        builder.appendRecord("apple", null);
+
+        ArithmeticException exception = assertThrows(
+            ArithmeticException.class,
+            () -> builder.bytesNeeded(Arrays.asList("large-record"), null)
+        );
+
+        assertTrue(
+            Arrays.stream(exception.getStackTrace())
+                .anyMatch(frame ->
+                    frame.getClassName().equals(BatchBuilder.class.getName())
+                        && frame.getMethodName().equals("bytesNeeded")
+                ),
+            "Overflow must originate from BatchBuilder.bytesNeeded()"
+        );
+    }
+   
+    @Test
+    void testBytesNeededThrowsOnIntegerOverflowWhenBatchIsClosed() {
+        StringSerde largeRecordSerde = new StringSerde() {
+            @Override
+            public int recordSize(
+                String data,
+                ObjectSerializationCache serializationCache
+            ) {
+                return Integer.MAX_VALUE - 20;
+            }
+        };
+
+        ByteBuffer buffer = ByteBuffer.allocate(1024);
+
+        BatchBuilder<String> builder = new BatchBuilder<>(
+            buffer,
+            largeRecordSerde,
+            CompressionType.NONE,
+            0L,
+            time.milliseconds(),
+            false,
+            1,
+            buffer.limit()
+        );
+
+        builder.build();
+
+        ArithmeticException exception = assertThrows(
+            ArithmeticException.class,
+            () -> builder.bytesNeeded(
+                Arrays.asList("large-record"), null
+            )
+        );
+
+        assertTrue(
+            Arrays.stream(exception.getStackTrace()).anyMatch(frame ->
+                frame.getClassName().equals(BatchBuilder.class.getName())
+                    && frame.getMethodName().equals("bytesNeeded")
+            ),
+            "Overflow must originate from BatchBuilder.bytesNeeded()"
+        );
+    }
+
+   
 
     @org.junit.jupiter.api.Test
     void testBytesNeededThrowsOnIntegerOverflow() {
