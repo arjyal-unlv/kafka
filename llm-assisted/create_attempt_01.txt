@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Run from the root of your Kafka checkout:
+# bash create_attempt_01.txt
+
+BASE="llm-assisted/part-a"
+EVIDENCE="$BASE/evidence"
+PROMPT="$BASE/prompts/attempt-01.md"
+
+for name in source-revocation.diff target-revocation.java source-partition-loss.diff target-partition-loss.java target-tasks.java target-task-cleanup.java; do
+  if [[ ! -s "$EVIDENCE/$name" ]]; then
+    echo "ERROR: Missing or empty evidence file: $EVIDENCE/$name" >&2
+    exit 1
+  fi
+done
+
+mkdir -p "$BASE/prompts" "$BASE/outputs"
+
+python3 - <<'PY'
+from pathlib import Path
+
+base = Path('llm-assisted/part-a')
+evidence = base / 'evidence'
+output = base / 'prompts' / 'attempt-01.md'
+
+sections = [
+    ('A1. SOURCE (apache/kafka) — Partition revocation revert', 'source-revocation.diff', 'diff'),
+    ('A2. TARGET (linkedin/kafka 3.0-li) — Partition revocation', 'target-revocation.java', 'java'),
+    ('B1. SOURCE (apache/kafka) — Partition loss and task closure revert', 'source-partition-loss.diff', 'diff'),
+    ('B2. TARGET (linkedin/kafka 3.0-li) — Partition loss', 'target-partition-loss.java', 'java'),
+    ('C1. TARGET (linkedin/kafka 3.0-li) — Task registries and cleanup', 'target-tasks.java', 'java'),
+    ('C2. TARGET (linkedin/kafka 3.0-li) — Task closure helpers', 'target-task-cleanup.java', 'java'),
+]
+
+header = '''# Attempt 01 — LLM-Assisted Integration of Kafka PR #12532
+
+## 1. Role and Objective
+
+You are a Java software reengineering assistant. Attempt to port the behavioral
+changes of Apache Kafka PR #12532 into a divergent LinkedIn Kafka 3.0-li target.
+Produce edited target code when a safe, justified change is necessary. Preserve
+the target's existing names, types, design, and style.
+
+## 2. Repository and Version Information
+
+SOURCE: apache/kafka
+TARGET: linkedin/kafka (3.0-li)
+Target commit: b66a8c827d
+Experimental branch: pr-12532-llm-part-a
+
+Upstream commits:
+- ffa218ad49 — revert state-updater removal on partition revocation
+- ba8a8a8711 — revert state-updater removal on partition loss
+
+Relevant target files:
+- streams/src/main/java/org/apache/kafka/streams/processor/internals/TaskManager.java
+- streams/src/main/java/org/apache/kafka/streams/processor/internals/Tasks.java
+
+## 3. Upstream Behavioral Intent
+
+The upstream commits revert explicit state-updater removal of tasks during
+partition revocation and loss. The loss revert also adjusts pending-close
+bookkeeping and task-closure handling. Determine the intended behavioral effect
+of each changed hunk, rather than assuming upstream internals exist in target.
+
+## 4. Known Source–Target Divergence
+
+SOURCE (apache/kafka): The upstream variant uses a state updater and pending
+clean/dirty closure bookkeeping. The reverts remove specific state-updater
+removal paths and consolidate pending-close tracking.
+
+TARGET (linkedin/kafka 3.0-li): The inspected target uses task registries
+(allTasksPerId, activeTasksPerId, activeTasksPerPartition, standbyTasksPerId)
+and lifecycle methods (handleRevocation, handleLostAll, closeTaskDirty,
+cleanUpTaskProducerAndRemoveTask, removeTaskBeforeClosing).
+
+The inspected target code lacks the upstream removeRevokedTasksFromStateUpdater,
+removeLostTasksFromStateUpdater, and pendingTasksToClose* APIs. This is evidence
+of architectural divergence, NOT proof of complete behavioral equivalence.
+
+## 5. Verbatim Source and Target Code Evidence
+
+Each SOURCE section contains a Git diff hunk to be ported; each TARGET section
+contains corresponding code extracted from the target. Treat excerpts as
+bounded evidence; request additional context if needed.
+'''
+
+instructions = '''
+## 6. Required Integration Task
+
+The source and target variants have diverged as described above.
+
+Produce the edited target code so that it carries the same behavioral change
+as the source patch. Preserve the target's existing names, types, design,
+and style.
+
+1. Analyze the actual upstream diff hunks and target excerpts.
+2. Explain the behavioral intent for revocation, partition loss, and
+   pending-close bookkeeping separately.
+3. Identify which upstream effects are already present, absent, or uncertain.
+4. Attempt to formulate the smallest safe integration solution.
+5. If a justified code change is needed and the evidence is sufficient,
+   produce an applyable unified diff against the target files.
+6. Do not introduce unavailable upstream APIs or unrelated refactoring.
+7. If no modification is needed, return NO_CHANGE_REQUIRED and cite concrete
+   target evidence. Do not manufacture a patch just to produce one.
+8. If a safe change cannot be determined, return INSUFFICIENT_EVIDENCE and
+   identify exactly which additional methods, signatures, or tests are needed.
+9. Distinguish facts from assumptions. Never invent compilation/test results.
+
+## 7. Required Response Format
+
+### 7.1 Decision
+
+Return exactly one: PATCH_REQUIRED, NO_CHANGE_REQUIRED, INSUFFICIENT_EVIDENCE.
+
+### 7.2 Behavioral Intent
+
+Explain the intended effect of each upstream revert.
+
+### 7.3 Source–Target Comparison
+
+Compare the upstream hunks with corresponding target methods and collections.
+
+### 7.4 Proposed Integration Solution
+
+If PATCH_REQUIRED, provide a minimal unified diff with exact target paths,
+including all necessary modifications. Use a fenced diff code block with:
+
+diff --git a/<target-path> b/<target-path>
+--- a/<target-path>
++++ b/<target-path>
+@@ ...
+
+If NO_CHANGE_REQUIRED, say no source modification is proposed and explain why.
+If INSUFFICIENT_EVIDENCE, identify precise missing information and why it matters.
+
+### 7.5 Explanation and Justification
+
+Explain how the proposed solution preserves upstream intent in target design.
+State assumptions and unresolved risks.
+
+### 7.6 Compilation and Testing Plan
+
+Recommend relevant focused tests and a compile command, potentially:
+./gradlew :streams:compileJava
+Do not claim compilation or tests have been executed.
+
+### 7.7 Final Assessment
+
+State whether a patch was produced, which upstream behaviors it addresses,
+what remains uncertain, and what needs independent verification.
+
+## 8. Constraints and Iteration
+
+This is Attempt 01. The model output will be saved verbatim. A proposed patch
+will be independently reviewed before application and compilation. Any compiler
+errors will be analyzed before constructing a separately preserved Attempt 02.
+Do not confuse textual merge conflicts with missing behavior. An explicit
+missing-information assessment is better than a plausible incorrect patch.
+
+END OF PROMPT
+'''
+
+parts = [header]
+for title, filename, language in sections:
+    content = (evidence / filename).read_text(encoding='utf-8')
+    if not content.strip():
+        raise ValueError(f'Empty evidence: {filename}')
+    parts.append(f'\n### {title}\n\nEvidence file: {filename}\n\n```{language}\n{content.rstrip()}\n```\n')
+parts.append(instructions)
+output.write_text('\n'.join(parts), encoding='utf-8')
+print(f'Created {output} ({len(output.read_text().splitlines())} lines, {output.stat().st_size} bytes)')
+print('Evidence sections: 6')
+PY
+
+echo
+echo 'Prompt section headings:'
+grep -nE '^## |^### [ABC][12]\.' "$PROMPT"
+echo
+echo 'No Ollama request has been sent yet.'
