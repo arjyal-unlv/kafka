@@ -1,0 +1,8 @@
+{
+  "merge_commit": "4e6326f889abbdcf1ad066f56af392165716659f",
+  "left_parent": "fdb9fd013ad0fa86adb01c6d1d2852d396b93b04",
+  "right_parent": "4e6326f889abbdcf1ad066f56af392165716659f",
+  "base_commit": "ae570f59533ae941bbf5ab9ff5e739a5bd855fd6",
+  "result_sha": "1e5b2558971364003bfefa7622c35cd3f54787eb",
+  "bundle": "repatch-state.bundle"
+}
